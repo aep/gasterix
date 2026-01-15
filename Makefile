@@ -8,8 +8,6 @@ build:
 
 test:
 	go test -v -count=1 ./...
-
-fuzz:
 	@for t in $(FUZZ_TESTS); do \
 		echo "=== Fuzzing $$t ==="; \
 		go test -fuzz="$$t$$" -fuzztime=10s ./block/ || exit 1; \

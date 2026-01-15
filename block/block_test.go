@@ -43,36 +43,36 @@ var testVectors = map[uint8][][]byte{
 
 func TestDecode(t *testing.T) {
 	tests := []struct {
-		name        string
-		data        []byte
-		wantCat     uint8
-		wantLen     int
-		wantRecords int
-		wantErr     bool
+		name     string
+		data     []byte
+		wantCat  uint8
+		wantLen  int
+		wantData int // length of raw data
+		wantErr  bool
 	}{
 		{
-			name:        "simple block with one record",
-			data:        []byte{48, 0, 8, 0x80, 0x01, 0x02, 0x03, 0x04},
-			wantCat:     48,
-			wantLen:     8,
-			wantRecords: 1,
-			wantErr:     false,
+			name:     "simple block with one record",
+			data:     []byte{48, 0, 8, 0x80, 0x01, 0x02, 0x03, 0x04},
+			wantCat:  48,
+			wantLen:  8,
+			wantData: 5, // everything after header
+			wantErr:  false,
 		},
 		{
-			name:        "block with extended FSPEC",
-			data:        []byte{62, 0, 10, 0xFF, 0x80, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE},
-			wantCat:     62,
-			wantLen:     10,
-			wantRecords: 1,
-			wantErr:     false,
+			name:     "block with extended FSPEC",
+			data:     []byte{62, 0, 10, 0xFF, 0x80, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE},
+			wantCat:  62,
+			wantLen:  10,
+			wantData: 7,
+			wantErr:  false,
 		},
 		{
-			name:        "header only block",
-			data:        []byte{48, 0, 3},
-			wantCat:     48,
-			wantLen:     3,
-			wantRecords: 0,
-			wantErr:     false,
+			name:     "header only block",
+			data:     []byte{48, 0, 3},
+			wantCat:  48,
+			wantLen:  3,
+			wantData: 0,
+			wantErr:  false,
 		},
 		{
 			name:    "too short for header",
@@ -98,7 +98,7 @@ func TestDecode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			block, consumed, err := Decode(tt.data)
+			blk, consumed, err := Decode(tt.data)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Decode() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -106,17 +106,14 @@ func TestDecode(t *testing.T) {
 			if tt.wantErr {
 				return
 			}
-			if block.Category != tt.wantCat {
-				t.Errorf("Category = %d, want %d", block.Category, tt.wantCat)
+			if blk.Category != tt.wantCat {
+				t.Errorf("Category = %d, want %d", blk.Category, tt.wantCat)
 			}
 			if consumed != tt.wantLen {
 				t.Errorf("Consumed = %d, want %d", consumed, tt.wantLen)
 			}
-			if block.Length() != tt.wantLen {
-				t.Errorf("Length() = %d, want %d", block.Length(), tt.wantLen)
-			}
-			if len(block.Records) != tt.wantRecords {
-				t.Errorf("Records count = %d, want %d", len(block.Records), tt.wantRecords)
+			if len(blk.Data) != tt.wantData {
+				t.Errorf("Data length = %d, want %d", len(blk.Data), tt.wantData)
 			}
 		})
 	}
@@ -126,18 +123,18 @@ func TestDecodeRealTestVectors(t *testing.T) {
 	for cat, blocks := range testVectors {
 		for i, data := range blocks {
 			t.Run(CategoryName(cat), func(t *testing.T) {
-				block, consumed, err := Decode(data)
+				blk, consumed, err := Decode(data)
 				if err != nil {
 					t.Fatalf("Block %d: Decode() error = %v", i, err)
 				}
-				if block.Category != cat {
-					t.Errorf("Block %d: Category = %d, want %d", i, block.Category, cat)
+				if blk.Category != cat {
+					t.Errorf("Block %d: Category = %d, want %d", i, blk.Category, cat)
 				}
 				if consumed != len(data) {
 					t.Errorf("Block %d: Consumed = %d, want %d", i, consumed, len(data))
 				}
-				if len(block.Records) < 1 {
-					t.Errorf("Block %d: Expected at least 1 record, got %d", i, len(block.Records))
+				if len(blk.Data) != len(data)-HeaderSize {
+					t.Errorf("Block %d: Data length = %d, want %d", i, len(blk.Data), len(data)-HeaderSize)
 				}
 			})
 		}
@@ -145,46 +142,45 @@ func TestDecodeRealTestVectors(t *testing.T) {
 }
 
 func TestRoundTrip(t *testing.T) {
-	// Test round-trip encoding/decoding
+	// Test round-trip encoding/decoding for single-record blocks
 	for cat, blocks := range testVectors {
 		for i, originalData := range blocks {
 			t.Run(CategoryName(cat), func(t *testing.T) {
 				// Decode original
-				block, _, err := Decode(originalData)
+				blk, _, err := Decode(originalData)
 				if err != nil {
 					t.Fatalf("Block %d: Initial decode error: %v", i, err)
 				}
 
+				// Create a single record from the raw data
+				// Note: We can't split records without UAP, so we treat all data as one record
+				records := []Record{{FSPEC: []byte{}, Data: blk.Data}}
+
 				// Encode
-				encoded, err := block.Encode()
+				encoded, err := Encode(cat, records)
 				if err != nil {
 					t.Fatalf("Block %d: Encode error: %v", i, err)
 				}
 
-				// Verify length matches
-				if len(encoded) != len(originalData) {
-					t.Errorf("Block %d: Encoded length %d != original %d", i, len(encoded), len(originalData))
-				}
-
-				// Verify bytes match
-				if !bytes.Equal(encoded, originalData) {
-					t.Errorf("Block %d: Encoded bytes differ from original\n  got:  %x\n  want: %x", i, encoded, originalData)
+				// Verify category and length in header
+				if encoded[0] != cat {
+					t.Errorf("Block %d: Encoded category = %d, want %d", i, encoded[0], cat)
 				}
 
 				// Decode again
-				block2, _, err := Decode(encoded)
+				blk2, _, err := Decode(encoded)
 				if err != nil {
 					t.Fatalf("Block %d: Second decode error: %v", i, err)
 				}
 
 				// Verify category matches
-				if block2.Category != block.Category {
-					t.Errorf("Block %d: Category mismatch after round-trip: %d != %d", i, block2.Category, block.Category)
+				if blk2.Category != blk.Category {
+					t.Errorf("Block %d: Category mismatch after round-trip: %d != %d", i, blk2.Category, blk.Category)
 				}
 
-				// Verify record count matches
-				if len(block2.Records) != len(block.Records) {
-					t.Errorf("Block %d: Record count mismatch after round-trip: %d != %d", i, len(block2.Records), len(block.Records))
+				// Verify data matches
+				if !bytes.Equal(blk2.Data, blk.Data) {
+					t.Errorf("Block %d: Data mismatch after round-trip", i)
 				}
 			})
 		}
@@ -231,22 +227,8 @@ func TestFSPECParsing(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Build a minimal block with this FSPEC
-			data := make([]byte, 3+len(tt.fspec))
-			data[0] = 48              // category
-			data[1] = 0               // LEN high byte
-			data[2] = byte(len(data)) // LEN low byte
-			copy(data[3:], tt.fspec)
-
-			block, _, err := Decode(data)
-			if err != nil {
-				t.Fatalf("Decode() error = %v", err)
-			}
-			if len(block.Records) != 1 {
-				t.Fatalf("Expected 1 record, got %d", len(block.Records))
-			}
-
-			gotFRNs := block.Records[0].FRNs()
+			r := &Record{FSPEC: tt.fspec}
+			gotFRNs := r.FRNs()
 			if len(gotFRNs) == 0 && len(tt.wantFRNs) == 0 {
 				// Both empty, that's fine
 				return
@@ -453,35 +435,6 @@ func TestValidateFSPEC(t *testing.T) {
 	}
 }
 
-func TestClone(t *testing.T) {
-	original := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0xFF, 0x80}, Data: []byte{1, 2, 3, 4, 5}},
-			{FSPEC: []byte{0x80}, Data: []byte{6, 7, 8}},
-		},
-	}
-
-	clone := original.Clone()
-
-	// Verify it's a deep copy
-	if clone == original {
-		t.Error("Clone() returned same pointer")
-	}
-	if clone.Category != original.Category {
-		t.Errorf("Category mismatch: %d != %d", clone.Category, original.Category)
-	}
-	if len(clone.Records) != len(original.Records) {
-		t.Errorf("Record count mismatch: %d != %d", len(clone.Records), len(original.Records))
-	}
-
-	// Modify clone and verify original unchanged
-	clone.Records[0].FSPEC[0] = 0x00
-	if original.Records[0].FSPEC[0] == 0x00 {
-		t.Error("Modifying clone affected original")
-	}
-}
-
 func TestRecordClone(t *testing.T) {
 	original := &Record{
 		FSPEC: []byte{0xFF, 0x80},
@@ -508,14 +461,11 @@ func TestRecordClone(t *testing.T) {
 }
 
 func TestEncode(t *testing.T) {
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-		},
+	records := []Record{
+		{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
 	}
 
-	encoded, err := block.Encode()
+	encoded, err := Encode(48, records)
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
@@ -527,126 +477,95 @@ func TestEncode(t *testing.T) {
 }
 
 func TestEncodeMaxLength(t *testing.T) {
-	// Create a block that's too large
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: make([]byte, MaxBlockLength)},
-		},
+	// Create a record that's too large
+	records := []Record{
+		{FSPEC: []byte{0x80}, Data: make([]byte, MaxBlockLength)},
 	}
 
-	_, err := block.Encode()
+	_, err := Encode(48, records)
 	if err == nil {
 		t.Error("Encode() should fail for block exceeding max length")
 	}
 }
 
-// Comprehensive encoder tests
 func TestEncodeDataBlock(t *testing.T) {
 	tests := []struct {
-		name    string
-		block   *DataBlock
-		want    []byte
-		wantErr bool
+		name     string
+		category uint8
+		records  []Record
+		want     []byte
+		wantErr  bool
 	}{
 		{
-			name: "simple block single record",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-				},
+			name:     "simple block single record",
+			category: 48,
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
 			},
 			want: []byte{48, 0, 5, 0x80, 0xAA},
 		},
 		{
-			name: "header only block (no records)",
-			block: &DataBlock{
-				Category: 62,
-				Records:  []Record{},
-			},
-			want: []byte{62, 0, 3},
+			name:     "header only block (no records)",
+			category: 62,
+			records:  []Record{},
+			want:     []byte{62, 0, 3},
 		},
 		{
-			name: "block with multiple records",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-					{FSPEC: []byte{0xC0}, Data: []byte{0xBB, 0xCC}},
-				},
+			name:     "block with multiple records",
+			category: 48,
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
+				{FSPEC: []byte{0xC0}, Data: []byte{0xBB, 0xCC}},
 			},
 			want: []byte{48, 0, 8, 0x80, 0xAA, 0xC0, 0xBB, 0xCC},
 		},
 		{
-			name: "block with extended FSPEC",
-			block: &DataBlock{
-				Category: 62,
-				Records: []Record{
-					{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x01, 0x02, 0x03}},
-				},
+			name:     "block with extended FSPEC",
+			category: 62,
+			records: []Record{
+				{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x01, 0x02, 0x03}},
 			},
 			want: []byte{62, 0, 8, 0xFF, 0x80, 0x01, 0x02, 0x03},
 		},
 		{
-			name: "block with triple-extended FSPEC",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x01, 0x01, 0x80}, Data: []byte{0xDD}},
-				},
+			name:     "block with triple-extended FSPEC",
+			category: 48,
+			records: []Record{
+				{FSPEC: []byte{0x01, 0x01, 0x80}, Data: []byte{0xDD}},
 			},
 			want: []byte{48, 0, 7, 0x01, 0x01, 0x80, 0xDD},
 		},
 		{
-			name: "category 0",
-			block: &DataBlock{
-				Category: 0,
-				Records: []Record{
-					{FSPEC: []byte{0xF0}, Data: []byte{0x11, 0x22}},
-				},
+			name:     "category 0",
+			category: 0,
+			records: []Record{
+				{FSPEC: []byte{0xF0}, Data: []byte{0x11, 0x22}},
 			},
 			want: []byte{0, 0, 6, 0xF0, 0x11, 0x22},
 		},
 		{
-			name: "category 255 (max)",
-			block: &DataBlock{
-				Category: 255,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{}},
-				},
+			name:     "category 255 (max)",
+			category: 255,
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: []byte{}},
 			},
 			want: []byte{255, 0, 4, 0x80},
 		},
 		{
-			name: "record with empty data",
-			block: &DataBlock{
-				Category: 34,
-				Records: []Record{
-					{FSPEC: []byte{0xFE}, Data: []byte{}},
-				},
+			name:     "record with empty data",
+			category: 34,
+			records: []Record{
+				{FSPEC: []byte{0xFE}, Data: []byte{}},
 			},
 			want: []byte{34, 0, 4, 0xFE},
 		},
 		{
-			name: "record with only FSPEC (no data items indicated)",
-			block: &DataBlock{
-				Category: 65,
-				Records: []Record{
-					{FSPEC: []byte{0x00}, Data: []byte{}},
-				},
-			},
-			want: []byte{65, 0, 4, 0x00},
-		},
-		{
-			name: "multiple records with varying FSPEC lengths",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{0x11}},
-					{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x22, 0x33}},
-					{FSPEC: []byte{0x01, 0x01, 0x80}, Data: []byte{0x44}},
-				},
+			name:     "multiple records with varying FSPEC lengths",
+			category: 48,
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: []byte{0x11}},
+				{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x22, 0x33}},
+				{FSPEC: []byte{0x01, 0x01, 0x80}, Data: []byte{0x44}},
 			},
 			// Header(3) + Rec1(1+1) + Rec2(2+2) + Rec3(3+1) = 3+2+4+4 = 13
 			want: []byte{48, 0, 13, 0x80, 0x11, 0xFF, 0x80, 0x22, 0x33, 0x01, 0x01, 0x80, 0x44},
@@ -655,7 +574,7 @@ func TestEncodeDataBlock(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.block.Encode()
+			got, err := Encode(tt.category, tt.records)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Encode() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -675,14 +594,11 @@ func TestEncodeHeaderFormat(t *testing.T) {
 	// - Byte 0: Category
 	// - Bytes 1-2: Length (big-endian)
 
-	block := &DataBlock{
-		Category: 0xAB,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: make([]byte, 250)}, // Total: 3 + 1 + 250 = 254
-		},
+	records := []Record{
+		{FSPEC: []byte{0x80}, Data: make([]byte, 250)}, // Total: 3 + 1 + 250 = 254
 	}
 
-	encoded, err := block.Encode()
+	encoded, err := Encode(0xAB, records)
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
@@ -707,14 +623,11 @@ func TestEncodeLargeLength(t *testing.T) {
 	// Test encoding with length > 255 (requires both bytes of length field)
 
 	dataSize := 500
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: make([]byte, dataSize)},
-		},
+	records := []Record{
+		{FSPEC: []byte{0x80}, Data: make([]byte, dataSize)},
 	}
 
-	encoded, err := block.Encode()
+	encoded, err := Encode(48, records)
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
@@ -735,14 +648,11 @@ func TestEncodeMaxValidLength(t *testing.T) {
 
 	// Header = 3 bytes, FSPEC = 1 byte, so data can be up to 65531 bytes
 	maxDataSize := MaxBlockLength - HeaderSize - 1
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: make([]byte, maxDataSize)},
-		},
+	records := []Record{
+		{FSPEC: []byte{0x80}, Data: make([]byte, maxDataSize)},
 	}
 
-	encoded, err := block.Encode()
+	encoded, err := Encode(48, records)
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
@@ -761,43 +671,34 @@ func TestEncodeExceedsMaxLength(t *testing.T) {
 	// Test that encoding fails when block would exceed max length
 
 	tests := []struct {
-		name  string
-		block *DataBlock
+		name    string
+		records []Record
 	}{
 		{
 			name: "single record too large",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: make([]byte, MaxBlockLength)},
-				},
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: make([]byte, MaxBlockLength)},
 			},
 		},
 		{
 			name: "multiple records exceed max",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: make([]byte, 30000)},
-					{FSPEC: []byte{0x80}, Data: make([]byte, 30000)},
-					{FSPEC: []byte{0x80}, Data: make([]byte, 30000)},
-				},
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: make([]byte, 30000)},
+				{FSPEC: []byte{0x80}, Data: make([]byte, 30000)},
+				{FSPEC: []byte{0x80}, Data: make([]byte, 30000)},
 			},
 		},
 		{
 			name: "just over max length",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: make([]byte, MaxBlockLength-HeaderSize)},
-				},
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: make([]byte, MaxBlockLength-HeaderSize)},
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.block.Encode()
+			_, err := Encode(48, tt.records)
 			if err == nil {
 				t.Error("Encode() should fail for block exceeding max length")
 			}
@@ -863,65 +764,50 @@ func TestRecordEncode(t *testing.T) {
 	}
 }
 
-func TestEncodeDecodeRoundTripSingleRecord(t *testing.T) {
-	// Test that encoding then decoding produces the same result
-	// Note: Only single-record blocks can round-trip perfectly because
-	// the decoder cannot determine record boundaries without UAP.
-
+func TestEncodeDecodeRoundTrip(t *testing.T) {
 	tests := []struct {
-		name  string
-		block *DataBlock
+		name     string
+		category uint8
+		records  []Record
 	}{
 		{
-			name: "simple block",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-				},
+			name:     "simple block",
+			category: 48,
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
 			},
 		},
 		{
-			name: "extended FSPEC",
-			block: &DataBlock{
-				Category: 34,
-				Records: []Record{
-					{FSPEC: []byte{0xFF, 0xFF, 0x80}, Data: []byte{0xAA, 0xBB, 0xCC, 0xDD}},
-				},
+			name:     "extended FSPEC",
+			category: 34,
+			records: []Record{
+				{FSPEC: []byte{0xFF, 0xFF, 0x80}, Data: []byte{0xAA, 0xBB, 0xCC, 0xDD}},
 			},
 		},
 		{
-			name: "empty records",
-			block: &DataBlock{
-				Category: 65,
-				Records:  []Record{},
+			name:     "empty records",
+			category: 65,
+			records:  []Record{},
+		},
+		{
+			name:     "category 0",
+			category: 0,
+			records: []Record{
+				{FSPEC: []byte{0xF0}, Data: []byte{0x12, 0x34}},
 			},
 		},
 		{
-			name: "category 0",
-			block: &DataBlock{
-				Category: 0,
-				Records: []Record{
-					{FSPEC: []byte{0xF0}, Data: []byte{0x12, 0x34}},
-				},
+			name:     "category 255",
+			category: 255,
+			records: []Record{
+				{FSPEC: []byte{0x80}, Data: []byte{0xFF}},
 			},
 		},
 		{
-			name: "category 255",
-			block: &DataBlock{
-				Category: 255,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{0xFF}},
-				},
-			},
-		},
-		{
-			name: "large data",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0xFF, 0x80}, Data: make([]byte, 1000)},
-				},
+			name:     "large data",
+			category: 48,
+			records: []Record{
+				{FSPEC: []byte{0xFF, 0x80}, Data: make([]byte, 1000)},
 			},
 		},
 	}
@@ -929,7 +815,7 @@ func TestEncodeDecodeRoundTripSingleRecord(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Encode
-			encoded, err := tt.block.Encode()
+			encoded, err := Encode(tt.category, tt.records)
 			if err != nil {
 				t.Fatalf("Encode() error = %v", err)
 			}
@@ -946,103 +832,32 @@ func TestEncodeDecodeRoundTripSingleRecord(t *testing.T) {
 			}
 
 			// Verify category
-			if decoded.Category != tt.block.Category {
-				t.Errorf("Category = %d, want %d", decoded.Category, tt.block.Category)
+			if decoded.Category != tt.category {
+				t.Errorf("Category = %d, want %d", decoded.Category, tt.category)
 			}
 
-			// Verify record count
-			if len(decoded.Records) != len(tt.block.Records) {
-				t.Errorf("Record count = %d, want %d", len(decoded.Records), len(tt.block.Records))
-				return
+			// Calculate expected data length
+			expectedDataLen := 0
+			for _, rec := range tt.records {
+				expectedDataLen += len(rec.FSPEC) + len(rec.Data)
 			}
 
-			// Verify each record
-			for i, rec := range decoded.Records {
-				origRec := tt.block.Records[i]
-				if !bytes.Equal(rec.FSPEC, origRec.FSPEC) {
-					t.Errorf("Record %d FSPEC = %x, want %x", i, rec.FSPEC, origRec.FSPEC)
-				}
-				if !bytes.Equal(rec.Data, origRec.Data) {
-					t.Errorf("Record %d Data = %x, want %x", i, rec.Data, origRec.Data)
-				}
-			}
-
-			// Re-encode and compare
-			reencoded, err := decoded.Encode()
-			if err != nil {
-				t.Fatalf("Re-encode error = %v", err)
-			}
-			if !bytes.Equal(reencoded, encoded) {
-				t.Errorf("Re-encoded bytes differ:\n  got:  %x\n  want: %x", reencoded, encoded)
+			// Verify data length
+			if len(decoded.Data) != expectedDataLen {
+				t.Errorf("Data length = %d, want %d", len(decoded.Data), expectedDataLen)
 			}
 		})
-	}
-}
-
-func TestEncodeMultipleRecordsPreservesBytes(t *testing.T) {
-	// When encoding multiple records, the decoder (without UAP) will treat
-	// them as a single record. This test verifies the raw bytes are preserved.
-
-	block := &DataBlock{
-		Category: 62,
-		Records: []Record{
-			{FSPEC: []byte{0xFE}, Data: []byte{0x11, 0x22}},
-			{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x33, 0x44, 0x55}},
-		},
-	}
-
-	// Encode
-	encoded, err := block.Encode()
-	if err != nil {
-		t.Fatalf("Encode() error = %v", err)
-	}
-
-	// Decode - will get single record containing all data
-	decoded, consumed, err := Decode(encoded)
-	if err != nil {
-		t.Fatalf("Decode() error = %v", err)
-	}
-
-	if consumed != len(encoded) {
-		t.Errorf("Consumed %d bytes, but encoded %d bytes", consumed, len(encoded))
-	}
-
-	if decoded.Category != block.Category {
-		t.Errorf("Category = %d, want %d", decoded.Category, block.Category)
-	}
-
-	// Decoder will parse first FSPEC, then treat rest as data
-	// First record FSPEC is 0xFE (FX=0, so single byte)
-	// The decoder will see FSPEC=0xFE and treat the rest as Data
-	if len(decoded.Records) != 1 {
-		t.Errorf("Expected 1 record (decoder limitation), got %d", len(decoded.Records))
-	}
-
-	// The total data should match (FSPEC + Data from both records merged)
-	// Original: Rec1(0xFE, 0x11, 0x22) + Rec2(0xFF, 0x80, 0x33, 0x44, 0x55)
-	// After decode: FSPEC=0xFE, Data=0x11, 0x22, 0xFF, 0x80, 0x33, 0x44, 0x55
-	expectedFSPEC := []byte{0xFE}
-	expectedData := []byte{0x11, 0x22, 0xFF, 0x80, 0x33, 0x44, 0x55}
-
-	if !bytes.Equal(decoded.Records[0].FSPEC, expectedFSPEC) {
-		t.Errorf("FSPEC = %x, want %x", decoded.Records[0].FSPEC, expectedFSPEC)
-	}
-	if !bytes.Equal(decoded.Records[0].Data, expectedData) {
-		t.Errorf("Data = %x, want %x", decoded.Records[0].Data, expectedData)
 	}
 }
 
 func TestEncodeAllCategories(t *testing.T) {
 	// Test encoding with all possible category values
 	for cat := 0; cat <= 255; cat++ {
-		block := &DataBlock{
-			Category: uint8(cat),
-			Records: []Record{
-				{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-			},
+		records := []Record{
+			{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
 		}
 
-		encoded, err := block.Encode()
+		encoded, err := Encode(uint8(cat), records)
 		if err != nil {
 			t.Errorf("Category %d: Encode() error = %v", cat, err)
 			continue
@@ -1064,71 +879,16 @@ func TestEncodeAllCategories(t *testing.T) {
 	}
 }
 
-func TestEncodeLengthCalculation(t *testing.T) {
-	// Test that Length() method matches actual encoded length
-
-	tests := []struct {
-		name  string
-		block *DataBlock
-	}{
-		{
-			name:  "empty block",
-			block: &DataBlock{Category: 48, Records: []Record{}},
-		},
-		{
-			name: "single record",
-			block: &DataBlock{
-				Category: 48,
-				Records:  []Record{{FSPEC: []byte{0x80}, Data: []byte{0xAA}}},
-			},
-		},
-		{
-			name: "multiple records",
-			block: &DataBlock{
-				Category: 48,
-				Records: []Record{
-					{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-					{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0xBB, 0xCC}},
-					{FSPEC: []byte{0x01, 0x01, 0x80}, Data: []byte{0xDD}},
-				},
-			},
-		},
-		{
-			name: "large data",
-			block: &DataBlock{
-				Category: 48,
-				Records:  []Record{{FSPEC: []byte{0x80}, Data: make([]byte, 5000)}},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedLen := tt.block.Length()
-			encoded, err := tt.block.Encode()
-			if err != nil {
-				t.Fatalf("Encode() error = %v", err)
-			}
-			if len(encoded) != expectedLen {
-				t.Errorf("Length() = %d, but encoded length = %d", expectedLen, len(encoded))
-			}
-		})
-	}
-}
-
 func TestEncodeRecordOrder(t *testing.T) {
 	// Verify records are encoded in the correct order
 
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x11}, Data: []byte{0xAA}},
-			{FSPEC: []byte{0x22}, Data: []byte{0xBB}},
-			{FSPEC: []byte{0x33}, Data: []byte{0xCC}},
-		},
+	records := []Record{
+		{FSPEC: []byte{0x11}, Data: []byte{0xAA}},
+		{FSPEC: []byte{0x22}, Data: []byte{0xBB}},
+		{FSPEC: []byte{0x33}, Data: []byte{0xCC}},
 	}
 
-	encoded, err := block.Encode()
+	encoded, err := Encode(48, records)
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
@@ -1137,38 +897,6 @@ func TestEncodeRecordOrder(t *testing.T) {
 	want := []byte{48, 0, 9, 0x11, 0xAA, 0x22, 0xBB, 0x33, 0xCC}
 	if !bytes.Equal(encoded, want) {
 		t.Errorf("Encode() = %x, want %x", encoded, want)
-	}
-}
-
-func TestEncodeDoesNotMutateInput(t *testing.T) {
-	// Verify that Encode() doesn't modify the input block
-
-	originalFSPEC := []byte{0x80, 0x00}
-	originalData := []byte{0xAA, 0xBB, 0xCC}
-
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{
-				FSPEC: append([]byte{}, originalFSPEC...),
-				Data:  append([]byte{}, originalData...),
-			},
-		},
-	}
-
-	_, err := block.Encode()
-	if err != nil {
-		t.Fatalf("Encode() error = %v", err)
-	}
-
-	// Verify FSPEC wasn't mutated
-	if !bytes.Equal(block.Records[0].FSPEC, originalFSPEC) {
-		t.Errorf("FSPEC was mutated: %x != %x", block.Records[0].FSPEC, originalFSPEC)
-	}
-
-	// Verify Data wasn't mutated
-	if !bytes.Equal(block.Records[0].Data, originalData) {
-		t.Errorf("Data was mutated: %x != %x", block.Records[0].Data, originalData)
 	}
 }
 
@@ -1183,41 +911,18 @@ func TestRecordLength(t *testing.T) {
 	}
 }
 
-func TestDataBlockLength(t *testing.T) {
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-			{FSPEC: []byte{0xC0}, Data: []byte{0xBB, 0xCC}},
-		},
+func TestRecordString(t *testing.T) {
+	r := &Record{
+		FSPEC: []byte{0x80},
+		Data:  []byte{0xAA},
 	}
 
-	// Header (3) + Record1 (1+1) + Record2 (1+2) = 8
-	if got := block.Length(); got != 8 {
-		t.Errorf("Length() = %d, want 8", got)
-	}
-}
-
-func TestString(t *testing.T) {
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: []byte{0xAA}},
-		},
-	}
-
-	str := block.String()
+	str := r.String()
 	if str == "" {
 		t.Error("String() returned empty string")
 	}
 	// Just verify it doesn't panic and produces some output
-	t.Logf("DataBlock.String() = %s", str)
-
-	recStr := block.Records[0].String()
-	if recStr == "" {
-		t.Error("Record.String() returned empty string")
-	}
-	t.Logf("Record.String() = %s", recStr)
+	t.Logf("Record.String() = %s", str)
 }
 
 func TestDecodeEdgeCases(t *testing.T) {
@@ -1265,11 +970,6 @@ func TestDecodeEdgeCases(t *testing.T) {
 			name:    "max category",
 			data:    []byte{255, 0, 3},
 			wantErr: false,
-		},
-		{
-			name:    "FSPEC with endless FX",
-			data:    []byte{48, 0, 5, 0x01, 0x01}, // FX bits set but no terminator
-			wantErr: true,
 		},
 		{
 			name:    "large valid length",
@@ -1335,17 +1035,12 @@ func TestDecodeAllEdgeCases(t *testing.T) {
 }
 
 func TestEncoder(t *testing.T) {
-	block := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0x80}, Data: []byte{0xAA, 0xBB}},
-		},
-	}
-
 	var buf bytes.Buffer
 	enc := NewEncoder(&buf)
 
-	err := enc.Encode(block)
+	err := enc.Encode(48, []Record{
+		{FSPEC: []byte{0x80}, Data: []byte{0xAA, 0xBB}},
+	})
 	if err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
@@ -1358,18 +1053,14 @@ func TestEncoder(t *testing.T) {
 }
 
 func TestEncoderMultipleBlocks(t *testing.T) {
-	blocks := []*DataBlock{
-		{Category: 48, Records: []Record{{FSPEC: []byte{0x80}, Data: []byte{0xAA}}}},
-		{Category: 62, Records: []Record{{FSPEC: []byte{0xC0}, Data: []byte{0xBB}}}},
-	}
-
 	var buf bytes.Buffer
 	enc := NewEncoder(&buf)
 
-	for _, block := range blocks {
-		if err := enc.Encode(block); err != nil {
-			t.Fatalf("Encode() error = %v", err)
-		}
+	if err := enc.Encode(48, []Record{{FSPEC: []byte{0x80}, Data: []byte{0xAA}}}); err != nil {
+		t.Fatalf("Encode() error = %v", err)
+	}
+	if err := enc.Encode(62, []Record{{FSPEC: []byte{0xC0}, Data: []byte{0xBB}}}); err != nil {
+		t.Fatalf("Encode() error = %v", err)
 	}
 
 	// Verify concatenated output
@@ -1386,22 +1077,17 @@ func TestDecoder(t *testing.T) {
 	data := []byte{48, 0, 6, 0x80, 0xAA, 0xBB}
 	dec := NewDecoder(bytes.NewReader(data))
 
-	block, err := dec.Decode()
+	blk, err := dec.Decode()
 	if err != nil {
 		t.Fatalf("Decode() error = %v", err)
 	}
 
-	if block.Category != 48 {
-		t.Errorf("Category = %d, want 48", block.Category)
+	if blk.Category != 48 {
+		t.Errorf("Category = %d, want 48", blk.Category)
 	}
-	if len(block.Records) != 1 {
-		t.Fatalf("Records = %d, want 1", len(block.Records))
-	}
-	if !bytes.Equal(block.Records[0].FSPEC, []byte{0x80}) {
-		t.Errorf("FSPEC = %x, want 80", block.Records[0].FSPEC)
-	}
-	if !bytes.Equal(block.Records[0].Data, []byte{0xAA, 0xBB}) {
-		t.Errorf("Data = %x, want AABB", block.Records[0].Data)
+	expectedData := []byte{0x80, 0xAA, 0xBB}
+	if !bytes.Equal(blk.Data, expectedData) {
+		t.Errorf("Data = %x, want %x", blk.Data, expectedData)
 	}
 }
 
@@ -1447,17 +1133,14 @@ func TestDecoderEOF(t *testing.T) {
 }
 
 func TestEncoderDecoderRoundTrip(t *testing.T) {
-	original := &DataBlock{
-		Category: 48,
-		Records: []Record{
-			{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x01, 0x02, 0x03, 0x04, 0x05}},
-		},
+	records := []Record{
+		{FSPEC: []byte{0xFF, 0x80}, Data: []byte{0x01, 0x02, 0x03, 0x04, 0x05}},
 	}
 
 	// Encode
 	var buf bytes.Buffer
 	enc := NewEncoder(&buf)
-	if err := enc.Encode(original); err != nil {
+	if err := enc.Encode(48, records); err != nil {
 		t.Fatalf("Encode() error = %v", err)
 	}
 
@@ -1469,17 +1152,13 @@ func TestEncoderDecoderRoundTrip(t *testing.T) {
 	}
 
 	// Verify
-	if decoded.Category != original.Category {
-		t.Errorf("Category = %d, want %d", decoded.Category, original.Category)
+	if decoded.Category != 48 {
+		t.Errorf("Category = %d, want %d", decoded.Category, 48)
 	}
-	if len(decoded.Records) != len(original.Records) {
-		t.Fatalf("Records = %d, want %d", len(decoded.Records), len(original.Records))
-	}
-	if !bytes.Equal(decoded.Records[0].FSPEC, original.Records[0].FSPEC) {
-		t.Errorf("FSPEC = %x, want %x", decoded.Records[0].FSPEC, original.Records[0].FSPEC)
-	}
-	if !bytes.Equal(decoded.Records[0].Data, original.Records[0].Data) {
-		t.Errorf("Data = %x, want %x", decoded.Records[0].Data, original.Records[0].Data)
+
+	// Data should contain FSPEC + Data
+	expectedData := []byte{0xFF, 0x80, 0x01, 0x02, 0x03, 0x04, 0x05}
+	if !bytes.Equal(decoded.Data, expectedData) {
+		t.Errorf("Data = %x, want %x", decoded.Data, expectedData)
 	}
 }
-

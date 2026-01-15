@@ -1,4 +1,6 @@
-// Package block implements ASTERIX Data Block encoding and decoding.
+// Package block implements ASTERIX Data Block envelope encoding and decoding.
+// It handles the block header (CAT + LEN) but does not parse individual records,
+// as that requires category-specific UAP knowledge.
 package block
 
 import "errors"
@@ -19,17 +21,7 @@ const MaxBlockLength = 65535
 // MinBlockLength is the minimum valid length (header only, no records)
 const MinBlockLength = HeaderSize
 
-// DataBlock represents an ASTERIX Data Block.
-// A Data Block consists of:
-//   - CAT: 1 byte category identifier (0-255)
-//   - LEN: 2 bytes total length (including CAT and LEN, big-endian)
-//   - One or more Data Records
-type DataBlock struct {
-	Category uint8    // ASTERIX category (0-255)
-	Records  []Record // Data records contained in this block
-}
-
-// Record represents a single ASTERIX Data Record within a Data Block.
+// Record represents a single ASTERIX Data Record for encoding.
 // Each record contains:
 //   - FSPEC: Field Specification (variable length, FX-extended)
 //   - Data: Raw data bytes for the fields indicated by FSPEC

@@ -6,9 +6,18 @@ import (
 	"io"
 )
 
-// Decode decodes a single ASTERIX Data Block from the given bytes.
-// Returns the decoded block and the number of bytes consumed.
-func Decode(data []byte) (*DataBlock, int, error) {
+// RawBlock represents a decoded ASTERIX block envelope.
+// The Data field contains the raw record bytes which must be
+// parsed by a category-specific decoder.
+type RawBlock struct {
+	Category uint8  // ASTERIX category (0-255)
+	Data     []byte // Raw record data (unparsed)
+}
+
+// Decode decodes a single ASTERIX Data Block envelope from the given bytes.
+// Returns the decoded block (category + raw data) and the number of bytes consumed.
+// The raw data must be parsed by a category-specific decoder.
+func Decode(data []byte) (*RawBlock, int, error) {
 	if len(data) < HeaderSize {
 		return nil, 0, fmt.Errorf("%w: need at least %d bytes for header, got %d",
 			ErrDataTooShort, HeaderSize, len(data))
@@ -27,84 +36,22 @@ func Decode(data []byte) (*DataBlock, int, error) {
 			ErrInvalidLength, length, len(data))
 	}
 
-	block := &DataBlock{
-		Category: cat,
-	}
+	// Extract raw record data (everything after header)
+	recordData := make([]byte, int(length)-HeaderSize)
+	copy(recordData, data[HeaderSize:length])
 
-	// Parse records from the remaining data
-	recordsData := data[HeaderSize:length]
-	if err := block.parseRecords(recordsData); err != nil {
-		return nil, 0, fmt.Errorf("failed to parse records: %w", err)
+	block := &RawBlock{
+		Category: cat,
+		Data:     recordData,
 	}
 
 	return block, int(length), nil
 }
 
-// parseRecords parses records from raw bytes.
-// Note: Without UAP knowledge, we cannot determine record boundaries in
-// multi-record blocks. This implementation treats all data as belonging
-// to potentially multiple records by looking for FSPEC patterns.
-func (b *DataBlock) parseRecords(data []byte) error {
-	if len(data) == 0 {
-		return nil // Empty records section is valid
-	}
-
-	offset := 0
-	for offset < len(data) {
-		record, consumed, err := decodeRecord(data[offset:])
-		if err != nil {
-			return fmt.Errorf("at offset %d: %w", offset, err)
-		}
-		if consumed == 0 {
-			return fmt.Errorf("at offset %d: no progress made", offset)
-		}
-		b.Records = append(b.Records, *record)
-		offset += consumed
-	}
-
-	return nil
-}
-
-// decodeRecord decodes a single record.
-// Without UAP, we consume all remaining data as one record.
-func decodeRecord(data []byte) (*Record, int, error) {
-	if len(data) == 0 {
-		return nil, 0, ErrDataTooShort
-	}
-
-	record := &Record{}
-	offset := 0
-
-	// Parse FSPEC (Field Specification)
-	// FSPEC uses FX (Field Extension) mechanism: bit 0 of each byte
-	// indicates if another FSPEC byte follows (1=continue, 0=end)
-	for {
-		if offset >= len(data) {
-			return nil, 0, fmt.Errorf("%w: unexpected end while parsing FSPEC", ErrInvalidFSPEC)
-		}
-
-		fspecByte := data[offset]
-		record.FSPEC = append(record.FSPEC, fspecByte)
-		offset++
-
-		// Check FX bit (bit 0) - if 0, this is the last FSPEC byte
-		if fspecByte&0x01 == 0 {
-			break
-		}
-	}
-
-	// Remaining data is the record payload
-	// Without UAP, we take all remaining data
-	record.Data = make([]byte, len(data)-offset)
-	copy(record.Data, data[offset:])
-
-	return record, len(data), nil
-}
-
-// DecodeAll decodes all ASTERIX Data Blocks from a byte slice.
+// DecodeAll decodes all ASTERIX Data Block envelopes from a byte slice.
 // Multiple blocks can be concatenated in a single buffer.
-func DecodeAll(data []byte) ([]*DataBlock, error) {
-	var blocks []*DataBlock
+func DecodeAll(data []byte) ([]*RawBlock, error) {
+	var blocks []*RawBlock
 	offset := 0
 
 	for offset < len(data) {
@@ -119,10 +66,9 @@ func DecodeAll(data []byte) ([]*DataBlock, error) {
 	return blocks, nil
 }
 
-// Decoder reads ASTERIX Data Blocks from an input stream.
+// Decoder reads ASTERIX Data Block envelopes from an input stream.
 type Decoder struct {
 	r   io.Reader
-	buf []byte
 	err error
 }
 
@@ -131,9 +77,9 @@ func NewDecoder(r io.Reader) *Decoder {
 	return &Decoder{r: r}
 }
 
-// Decode reads and returns the next ASTERIX block from the stream.
+// Decode reads and returns the next ASTERIX block envelope from the stream.
 // Returns io.EOF when there are no more blocks.
-func (d *Decoder) Decode() (*DataBlock, error) {
+func (d *Decoder) Decode() (*RawBlock, error) {
 	if d.err != nil {
 		return nil, d.err
 	}

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/aep/gasterix"
 	"github.com/aep/gasterix/block"
+	"github.com/aep/gasterix/cat62"
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcap"
@@ -48,24 +50,55 @@ func main() {
 		}
 
 		// Decode ASTERIX blocks from the UDP payload
-		blocks, err := block.DecodeAll(payload)
+		rawBlocks, err := block.DecodeAll(payload)
 		if err != nil {
 			fmt.Printf("Packet #%d: Error decoding ASTERIX: %v\n", packetNum, err)
 			continue
 		}
 
-		for _, blk := range blocks {
+		for _, rawBlk := range rawBlocks {
 			totalBlocks++
-			categoryCount[blk.Category]++
+			categoryCount[rawBlk.Category]++
 
 			fmt.Printf("Packet #%d, Block: CAT %03d (%s)\n",
-				packetNum, blk.Category, block.CategoryName(blk.Category))
-			fmt.Printf("  Length: %d bytes\n", blk.Length())
-			fmt.Printf("  Records: %d\n", len(blk.Records))
+				packetNum, rawBlk.Category, block.CategoryName(rawBlk.Category))
+			fmt.Printf("  Data length: %d bytes\n", len(rawBlk.Data))
 
-			for i, rec := range blk.Records {
-				fmt.Printf("  Record #%d: FSPEC=%x, FRNs=%v\n",
-					i+1, rec.FSPEC, rec.FRNs())
+			// Decode category-specific records
+			switch rawBlk.Category {
+			case cat62.Category:
+				tracks, err := cat62.DecodeBlock(rawBlk)
+				if err != nil {
+					fmt.Printf("  Error decoding CAT 62: %v\n", err)
+				} else {
+					fmt.Printf("  Records: %d tracks\n", len(tracks))
+					for i, track := range tracks {
+						fmt.Printf("  Track #%d:\n", i+1)
+						if track.DataSourceIdentifier != nil {
+							fmt.Printf("    SAC/SIC: %d/%d\n", track.DataSourceIdentifier.SAC, track.DataSourceIdentifier.SIC)
+						}
+						if track.TrackNumber != nil {
+							fmt.Printf("    Track Number: %d\n", track.TrackNumber.Number)
+						}
+						if track.TimeOfTrackInformation != nil {
+							fmt.Printf("    Time: %.3f s\n", track.TimeOfTrackInformation.Seconds())
+						}
+						if track.CalculatedPositionWGS84 != nil {
+							fmt.Printf("    Position: %.6f, %.6f\n",
+								track.CalculatedPositionWGS84.LatitudeDegrees(),
+								track.CalculatedPositionWGS84.LongitudeDegrees())
+						}
+						if track.TargetIdentification != nil {
+							fmt.Printf("    Callsign: %s\n", track.TargetIdentification.Callsign)
+						}
+						if track.TrackMode3ACode != nil {
+							fmt.Printf("    Squawk: %s\n", track.TrackMode3ACode.OctalString())
+						}
+					}
+				}
+			default:
+				// For other categories, just show raw data info
+				fmt.Printf("  (Category-specific decoding not implemented)\n")
 			}
 			fmt.Println()
 		}
@@ -78,4 +111,7 @@ func main() {
 	for cat, count := range categoryCount {
 		fmt.Printf("  CAT %03d: %d blocks - %s\n", cat, count, block.CategoryName(cat))
 	}
+
+	// Also demonstrate using top-level gasterix package
+	_ = gasterix.Decode // Reference to show it compiles
 }
